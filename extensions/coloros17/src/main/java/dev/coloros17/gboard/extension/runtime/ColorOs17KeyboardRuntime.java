@@ -464,6 +464,10 @@ public final class ColorOs17KeyboardRuntime {
             }
         }
 
+        if (!state.structureDirty && hasUnthemedClipboardChild(state)) {
+            state.structureDirty = true;
+        }
+
         if (!state.structureDirty
                 && !canaryStale
                 && cachedRoot != null
@@ -513,10 +517,47 @@ public final class ColorOs17KeyboardRuntime {
         state.wasApplied = true;
     }
 
+    private static boolean hasUnthemedClipboardChild(SessionState state) {
+        if (state.clipboardContainers.isEmpty()) return false;
+        for (int i = 0, n = state.clipboardContainers.size(); i < n; i++) {
+            ViewGroup container = state.clipboardContainers.get(i).get();
+            if (container == null || !container.isAttachedToWindow() || container.getVisibility() != View.VISIBLE) {
+                continue;
+            }
+            for (int j = 0, c = container.getChildCount(); j < c; j++) {
+                View child = container.getChildAt(j);
+                if (child.getVisibility() != View.VISIBLE) continue;
+                if (containsUnthemedClipboardItem(child, 0)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsUnthemedClipboardItem(View view, int depth) {
+        if (depth > 3 || view == null || view.getVisibility() != View.VISIBLE) return false;
+        Object rawTag = view.getTag();
+        if (rawTag instanceof String tag && isClipboardItemTag(tag)) {
+            if (view.getBackground() != null && !(view.getBackground() instanceof CouiGlassKeyDrawable)) {
+                return true;
+            }
+        }
+        if (view instanceof ViewGroup vg) {
+            for (int i = 0, c = vg.getChildCount(); i < c; i++) {
+                if (containsUnthemedClipboardItem(vg.getChildAt(i), depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static void discoverTargets(View inputView, View root, SessionState state) {
         state.targets.clear();
         state.wrapperClearTargets.clear();
         state.bodyAreas.clear();
+        state.clipboardContainers.clear();
         state.accessPointsBar = null;
         state.mainHeaderArea = null;
         collectTargets(root, root, state);
@@ -562,6 +603,9 @@ public final class ColorOs17KeyboardRuntime {
         if (view instanceof ViewGroup vg && clsName.endsWith(".AccessPointsBar")) {
             state.accessPointsBar = new WeakReference<>(vg);
         }
+        if (view instanceof ViewGroup vg && clsName.endsWith(".RecyclerView")) {
+            registerClipboardContainer(vg, state);
+        }
 
         // Detect Gboard's Toolbox Overflow Menu (AccessPointsPanelV2: Settings, Sticker, GIF, Theme,
         // One-handed, Text editing, Edit button) so the entire menu matches our ColorOS 17 glass theme!
@@ -589,6 +633,9 @@ public final class ColorOs17KeyboardRuntime {
             }
             if (tag.equals(".keyboard-body-area") || tag.startsWith(".keyboard-body-area.")) {
                 state.bodyAreas.add(new WeakReference<>(view));
+            }
+            if (isClipboardItemTag(tag) && view.getParent() instanceof ViewGroup parent) {
+                registerClipboardContainer(parent, state);
             }
             int kind = classifyTag(tag, view == keyboardRoot);
             if (kind != 0) {
@@ -766,7 +813,7 @@ public final class ColorOs17KeyboardRuntime {
         // Suggestion chips, Undo pill, Translate language pills, clipboard cards & Text Editing tiles
         if (hasToken(tag, ".bg-chip-item-suggestion")
                 || hasToken(tag, ".bg-chip-item-suggestion-widget")
-                || hasToken(tag, ".keyboard-clipboard-item")
+                || isClipboardItemTag(tag)
                 || tag.equals(".expression-search-box")
                 || tag.startsWith(".expression-search-box.")
                 || tag.startsWith(".translate.language.bg")
@@ -781,6 +828,30 @@ public final class ColorOs17KeyboardRuntime {
         }
 
         return 0;
+    }
+
+    private static boolean isClipboardItemTag(String tag) {
+        if (tag == null || tag.isEmpty()) return false;
+        if (hasToken(tag, ".keyboard-clipboard-item") || hasToken(tag, ".keyboard-clipboard-pinned-item")) {
+            return true;
+        }
+        String lower = tag.toLowerCase(Locale.US);
+        return (lower.contains("clipboard-item") || lower.contains("clipboard_item"))
+                && !lower.contains("icon")
+                && !lower.contains("header")
+                && !lower.contains("container")
+                && !lower.contains("action")
+                && !lower.contains("button");
+    }
+
+    private static void registerClipboardContainer(ViewGroup vg, SessionState state) {
+        if (vg == null || state.clipboardContainers.size() >= 8) return;
+        for (int i = 0, n = state.clipboardContainers.size(); i < n; i++) {
+            if (state.clipboardContainers.get(i).get() == vg) {
+                return;
+            }
+        }
+        state.clipboardContainers.add(new WeakReference<>(vg));
     }
 
     private static boolean isInnerSurfaceTag(String tag) {
@@ -815,15 +886,16 @@ public final class ColorOs17KeyboardRuntime {
             restoreTintedViews(state);
         }
         if (!cfg.oppoIconsEnabled) {
-            for (Map.Entry<TextView, Float> e : state.originalTextSizes.entrySet()) {
-            try {
-                e.getKey().setTextSize(TypedValue.COMPLEX_UNIT_PX, e.getValue());
-            } catch (Throwable ignored) {
-            }
+            restoreCustomIcons(state);
         }
-        state.originalTextSizes.clear();
-
-        restoreCustomIcons(state);
+        if (cfg.keyFontScalePct == ColorOs17Prefs.DEFAULT_FONT_SCALE_PCT && !state.originalTextSizes.isEmpty()) {
+            for (Map.Entry<TextView, Float> e : state.originalTextSizes.entrySet()) {
+                try {
+                    e.getKey().setTextSize(TypedValue.COMPLEX_UNIT_PX, e.getValue());
+                } catch (Throwable ignored) {
+                }
+            }
+            state.originalTextSizes.clear();
         }
         if (!cfg.oppoFontEnabled) {
             restoreTypefaces(state);
@@ -957,6 +1029,9 @@ public final class ColorOs17KeyboardRuntime {
                 }
 
                 case KIND_CHIP: {
+                    boolean isClipboard = isClipboardItemTag(t.tag);
+                    boolean isSuggestionChip = hasToken(t.tag, ".bg-chip-item-suggestion")
+                            || hasToken(t.tag, ".bg-chip-item-suggestion-widget");
                     boolean isTextEdit = t.tag.startsWith(".keyboard-textediting-")
                             || t.tag.startsWith(".background.text-editing-");
                     boolean isTextEditFn = t.tag.startsWith(".keyboard-textediting-function-btn-bg")
@@ -973,8 +1048,12 @@ public final class ColorOs17KeyboardRuntime {
                             isTextEdit ? keyLine : keyLine * 0.9f,
                             isTextEdit ? keyGlow : keyGlow * 0.85f,
                             false, palette, density, state);
-                    styleKeyContent(v, false, forceTextColors, lettersUppercase, cfg, keyTypeface,
-                            palette.primaryText, palette.secondaryText, density, state);
+                    if (isSuggestionChip) {
+                        ensureSuggestionChipPadding(v, density, state);
+                    }
+                    styleKeyContent(v, false, isClipboard, isSuggestionChip, forceTextColors,
+                            lettersUppercase, cfg, keyTypeface, palette.primaryText,
+                            palette.secondaryText, density, state);
                     break;
                 }
 
@@ -1061,8 +1140,10 @@ public final class ColorOs17KeyboardRuntime {
         }
         Rect orig = state.originalPaddings.get(header);
         if (orig == null) return;
-        int padTop = Math.max(orig.top, Math.round(3f * density));
-        int padBot = Math.max(orig.bottom, Math.round(5f * density));
+        int h = header.getHeight();
+        boolean hasVerticalRoom = h <= 0 || h >= Math.round(52f * density);
+        int padTop = hasVerticalRoom ? Math.max(orig.top, Math.round(3f * density)) : orig.top;
+        int padBot = hasVerticalRoom ? Math.max(orig.bottom, Math.round(5f * density)) : orig.bottom;
         int desiredSide = Math.round(Math.max(7f, sidePaddingDp + 3f) * density);
         int padH = Math.max(orig.left, desiredSide);
         int padR = Math.max(orig.right, desiredSide);
@@ -1071,6 +1152,28 @@ public final class ColorOs17KeyboardRuntime {
             header.setPadding(padH, padTop, padR, padBot);
         }
         if (header instanceof ViewGroup vg) {
+            vg.setClipToPadding(false);
+            vg.setClipChildren(false);
+        }
+    }
+
+    private static void ensureSuggestionChipPadding(View chipView, float density, SessionState state) {
+        if (chipView == null) return;
+        if (!state.originalPaddings.containsKey(chipView)) {
+            state.originalPaddings.put(chipView, new Rect(
+                    chipView.getPaddingLeft(), chipView.getPaddingTop(),
+                    chipView.getPaddingRight(), chipView.getPaddingBottom()));
+        }
+        Rect orig = state.originalPaddings.get(chipView);
+        if (orig == null) return;
+        int minExtraH = Math.round(4f * density);
+        int targetLeft = Math.max(orig.left, orig.left + Math.round(1.5f * density));
+        int targetRight = Math.max(orig.right, orig.right + minExtraH);
+        if (chipView.getPaddingLeft() < targetLeft || chipView.getPaddingRight() < targetRight) {
+            chipView.setPadding(targetLeft, orig.top, targetRight, orig.bottom);
+            chipView.requestLayout();
+        }
+        if (chipView instanceof ViewGroup vg) {
             vg.setClipToPadding(false);
             vg.setClipChildren(false);
         }
@@ -1155,12 +1258,11 @@ public final class ColorOs17KeyboardRuntime {
         // Sort by existing left edge so user's custom drag order is always preserved
         Collections.sort(items, (a, b) -> Integer.compare(a.getLeft(), b.getLeft()));
 
-        // Even ~7dp gaps between right-side 43.5dp circles.
-        int slotW = Math.round(50.5f * density);
-        int availW = barW - bar.getPaddingLeft() - bar.getPaddingRight();
-        if (count * slotW > availW) {
-            slotW = Math.max(Math.round(44.5f * density), availW / count);
-        }
+        // Even ~7dp gaps between right-side 43.5dp circles, shrinking proportionally on dense/narrow bars.
+        int preferredSlotW = Math.round(50.5f * density);
+        int availW = Math.max(1, barW - bar.getPaddingLeft() - bar.getPaddingRight());
+        int slotW = Math.min(preferredSlotW, availW / count);
+        if (slotW <= 0) return;
         int rightEdge = barW - bar.getPaddingRight() - Math.round(4.0f * density);
         int startX = Math.max(bar.getPaddingLeft(), rightEdge - count * slotW);
 
@@ -1351,8 +1453,9 @@ public final class ColorOs17KeyboardRuntime {
                 // Uniform horizontal key spacing across letters, spacebar, and modifiers.
                 normalizeKeyVisualInset(visualInset, view, role, density);
             } else if (role == CouiGlassKeyDrawable.ROLE_CHIP && visualInset.isEmpty()) {
-                int p = Math.round(3.5f * density);
-                visualInset.set(p, p, p, p);
+                int pH = Math.round(2.0f * density);
+                int pV = Math.round(3.0f * density);
+                visualInset.set(pH, pV, pH, pV);
             }
             Rect pad = new Rect();
             boolean hasPad = current != null && current.getPadding(pad);
@@ -1764,6 +1867,23 @@ public final class ColorOs17KeyboardRuntime {
             int secondaryColor,
             float density,
             SessionState state) {
+        styleKeyContent(keyBgView, isSpaceBar, false, false, forceTextColors,
+                lettersUppercase, cfg, keyTypeface, primaryColor, secondaryColor, density, state);
+    }
+
+    private static void styleKeyContent(
+            View keyBgView,
+            boolean isSpaceBar,
+            boolean isClipboard,
+            boolean isSuggestionChip,
+            boolean forceTextColors,
+            boolean lettersUppercase,
+            ColorOs17Prefs.Config cfg,
+            Typeface keyTypeface,
+            int primaryColor,
+            int secondaryColor,
+            float density,
+            SessionState state) {
         View scope = keyBgView;
         if (!isSoftKeyWrapper(scope)) {
             View cur = scope;
@@ -1779,14 +1899,17 @@ public final class ColorOs17KeyboardRuntime {
                 }
             }
         }
-        styleKeyScopeRecursive(scope, keyBgView, isSpaceBar, forceTextColors, lettersUppercase, cfg,
-                keyTypeface, primaryColor, secondaryColor, density, state);
+        styleKeyScopeRecursive(scope, keyBgView, isSpaceBar, isClipboard, isSuggestionChip,
+                forceTextColors, lettersUppercase, cfg, keyTypeface, primaryColor,
+                secondaryColor, density, state);
     }
 
     private static void styleKeyScopeRecursive(
             View view,
             View keyBgView,
             boolean isSpaceBar,
+            boolean isClipboard,
+            boolean isSuggestionChip,
             boolean forceTextColors,
             boolean lettersUppercase,
             ColorOs17Prefs.Config cfg,
@@ -1820,11 +1943,34 @@ public final class ColorOs17KeyboardRuntime {
                 }
             }
 
+            boolean typefaceChanged = false;
             if (keyTypeface != null) {
+                typefaceChanged = tv.getTypeface() != keyTypeface;
                 applyKeyTypeface(tv, keyTypeface, state);
             }
             if (!isSubLabel) {
                 applyKeyFontScale(tv, cfg.keyFontScalePct, state);
+            }
+            if (isSuggestionChip) {
+                // Prevent Undo/chip text from clipping on the right when OPPO Sans replaces stock metrics
+                int padEnd = Math.max(tv.getPaddingRight(), Math.round(3f * density));
+                if (tv.getPaddingRight() < padEnd) {
+                    if (!state.originalPaddings.containsKey(tv)) {
+                        state.originalPaddings.put(tv, new Rect(
+                                tv.getPaddingLeft(), tv.getPaddingTop(),
+                                tv.getPaddingRight(), tv.getPaddingBottom()));
+                    }
+                    tv.setPadding(tv.getPaddingLeft(), tv.getPaddingTop(), padEnd, tv.getPaddingBottom());
+                }
+                if (typefaceChanged) {
+                    tv.requestLayout();
+                    if (tv.getParent() instanceof View parent) {
+                        parent.requestLayout();
+                    }
+                    if (keyBgView != null) {
+                        keyBgView.requestLayout();
+                    }
+                }
             }
             if (forceTextColors) {
                 int color = isSubLabel ? secondaryColor : primaryColor;
@@ -1839,6 +1985,15 @@ public final class ColorOs17KeyboardRuntime {
             }
         } else if (view instanceof ImageView img) {
             if (isBackgroundOrBorderImageView(img, view == keyBgView, tag, isSpaceBar)) {
+                return;
+            }
+            // Never tint or replace clipboard screenshots/thumbnails or emoji/sticker/GIF images.
+            // Also restore prior tint if a RecyclerView recycled an icon ImageView into a media preview.
+            if (isProtectedMediaOrEmojiImage(img, tag, isClipboard, density)) {
+                if (state.originalImageTints.containsKey(img)) {
+                    img.clearColorFilter();
+                    img.setImageTintList(state.originalImageTints.remove(img));
+                }
                 return;
             }
             // Swap native ColorOS 17 outline icons (Toolbox, Mic, Shift/Caps, Backspace, Emoji, Writing Tools)
@@ -1859,10 +2014,45 @@ public final class ColorOs17KeyboardRuntime {
             }
         } else if (view instanceof ViewGroup group) {
             for (int i = 0, c = group.getChildCount(); i < c; i++) {
-                styleKeyScopeRecursive(group.getChildAt(i), keyBgView, isSpaceBar, forceTextColors,
-                        lettersUppercase, cfg, keyTypeface, primaryColor, secondaryColor, density, state);
+                styleKeyScopeRecursive(group.getChildAt(i), keyBgView, isSpaceBar, isClipboard,
+                        isSuggestionChip, forceTextColors, lettersUppercase, cfg, keyTypeface,
+                        primaryColor, secondaryColor, density, state);
             }
         }
+    }
+
+    private static boolean isProtectedMediaOrEmojiImage(
+            ImageView img,
+            String tag,
+            boolean inClipboardItem,
+            float density) {
+        String lowerTag = tag != null ? tag.toLowerCase(Locale.US) : "";
+        String clsName = img.getClass().getName().toLowerCase(Locale.US);
+        if (lowerTag.contains("emoji")
+                || lowerTag.contains("sticker")
+                || lowerTag.contains("gif")
+                || lowerTag.contains("screenshot")
+                || lowerTag.contains("thumbnail")
+                || lowerTag.contains("preview")
+                || lowerTag.contains("photo")
+                || lowerTag.contains("media")
+                || lowerTag.contains("avatar")
+                || clsName.contains("emoji")
+                || clsName.contains("sticker")
+                || clsName.contains("gif")
+                || clsName.contains("animatedimage")) {
+            return true;
+        }
+        if (inClipboardItem) {
+            if (img.getDrawable() instanceof android.graphics.drawable.BitmapDrawable) {
+                return true;
+            }
+            int maxIconPx = Math.round(32f * density);
+            if (img.getWidth() > maxIconPx || img.getHeight() > maxIconPx) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void applyKeyTypeface(TextView tv, Typeface tf, SessionState state) {
@@ -2224,6 +2414,13 @@ public final class ColorOs17KeyboardRuntime {
                 tv.setTextColor(primaryColor);
             }
         } else if (view instanceof ImageView img) {
+            if (isProtectedMediaOrEmojiImage(img, tag, false, density)) {
+                if (state.originalImageTints.containsKey(img)) {
+                    img.clearColorFilter();
+                    img.setImageTintList(state.originalImageTints.remove(img));
+                }
+                return;
+            }
             if ((oppoIconsEnabled || writingToolsGradient)
                     && tryApplyOppoIcon(img, tag, primaryColor, oppoIconsEnabled,
                     writingToolsGradient, lettersUppercase, density, state)) {
@@ -2496,6 +2693,7 @@ public final class ColorOs17KeyboardRuntime {
         state.targets.clear();
         state.wrapperClearTargets.clear();
         state.bodyAreas.clear();
+        state.clipboardContainers.clear();
     }
 
     private static void teardownSession(View inputView, SessionState state) {
@@ -2528,6 +2726,7 @@ public final class ColorOs17KeyboardRuntime {
         final List<TaggedTarget> targets = new ArrayList<>(64);
         final List<WeakReference<View>> wrapperClearTargets = new ArrayList<>(8);
         final List<WeakReference<View>> bodyAreas = new ArrayList<>(4);
+        final List<WeakReference<ViewGroup>> clipboardContainers = new ArrayList<>(4);
         final Map<View, Rect> originalPaddings = new IdentityHashMap<>();
         final Map<View, Float> originalAlphas = new IdentityHashMap<>();
         final Map<View, ColorStateList> originalBackgroundTints = new IdentityHashMap<>();

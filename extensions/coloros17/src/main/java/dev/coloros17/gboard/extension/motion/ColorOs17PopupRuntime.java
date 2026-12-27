@@ -1,15 +1,21 @@
 package dev.coloros17.gboard.extension.motion;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.animation.DecelerateInterpolator;
+import android.widget.ImageView;
 import android.widget.TextView;
 
+import java.util.Locale;
 import java.util.WeakHashMap;
 
 import dev.coloros17.gboard.extension.drawable.CouiGlassKeyDrawable;
@@ -58,6 +64,26 @@ public final class ColorOs17PopupRuntime {
             };
             vto.addOnPreDrawListener(listener);
             PRE_DRAW_HOOKS.put(popupView, listener);
+            popupView.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override
+                public void onViewAttachedToWindow(View v) {
+                }
+
+                @Override
+                public void onViewDetachedFromWindow(View v) {
+                    ViewTreeObserver.OnPreDrawListener removed = PRE_DRAW_HOOKS.remove(v);
+                    if (removed != null) {
+                        try {
+                            ViewTreeObserver curVto = v.getViewTreeObserver();
+                            if (curVto != null && curVto.isAlive()) {
+                                curVto.removeOnPreDrawListener(removed);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    v.removeOnAttachStateChangeListener(this);
+                }
+            });
         } catch (Throwable ignored) {
         }
     }
@@ -79,7 +105,7 @@ public final class ColorOs17PopupRuntime {
 
         ColorOs17Palette palette = ColorOs17Palette.resolve(context, cfg);
         float density = context.getResources().getDisplayMetrics().density;
-        float radiusPx = Math.max(cfg.keyCornerDp + 2f, 13f) * density;
+        float radiusPx = Math.max(cfg.keyCornerDp, 4f) * density;
         Typeface tf = cfg.oppoFontEnabled ? CouiTypefaceLoader.getKeyTypeface() : null;
         stylePopupTree(popupView, palette, cfg, tf, density, radiusPx);
     }
@@ -103,7 +129,7 @@ public final class ColorOs17PopupRuntime {
             popupView.setAlpha(1f);
             ColorOs17Palette palette = ColorOs17Palette.resolve(context, cfg);
             float density = context.getResources().getDisplayMetrics().density;
-            float radiusPx = Math.max(cfg.keyCornerDp + 2f, 13f) * density;
+            float radiusPx = Math.max(cfg.keyCornerDp, 4f) * density;
             Typeface tf = cfg.oppoFontEnabled ? CouiTypefaceLoader.getKeyTypeface() : null;
 
             stylePopupTree(popupView, palette, cfg, tf, density, radiusPx);
@@ -158,9 +184,42 @@ public final class ColorOs17PopupRuntime {
         Drawable bg = view.getBackground();
         Object rawTag = view.getTag();
         String tag = rawTag instanceof String ? (String) rawTag : "";
+        String lowerTag = tag.toLowerCase(Locale.US);
 
-        boolean isPopupBubble = bg != null && (tag.contains(".popup") || view instanceof ViewGroup);
-        if (isPopupBubble && !tag.contains(".popup-highlight")) {
+        boolean isHighlight = lowerTag.contains(".popup-highlight") || lowerTag.contains("popup_highlight");
+        boolean isPopupBubble = bg != null && (lowerTag.contains(".popup") || view instanceof ViewGroup);
+
+        if (isHighlight && bg != null) {
+            // Theme long-press selected/highlighted suggestion pill cleanly without Material purple/blue bleed
+            view.setBackgroundTintList(null);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                view.setForeground(null);
+            }
+            view.setStateListAnimator(null);
+
+            CouiGlassKeyDrawable glass;
+            if (bg instanceof CouiGlassKeyDrawable existing) {
+                glass = existing;
+            } else {
+                Rect pad = new Rect();
+                boolean hasPad = bg.getPadding(pad);
+                glass = new CouiGlassKeyDrawable(
+                        bg, CouiGlassKeyDrawable.ROLE_CHIP, density, null, pad, hasPad);
+                view.setBackground(glass);
+            }
+            int highlightFill = palette.dark ? 0xFF3E3E44 : 0xFFE2E4E8;
+            float highlightRadius = Math.max(radiusPx * 0.85f, 4f * density);
+            glass.updateStyle(
+                    highlightFill,
+                    highlightFill,
+                    highlightRadius,
+                    cfg.contourEnabled && cfg.keyContourEnabled ? (palette.dark ? 0.14f : 0.35f) : 0f,
+                    0f,
+                    palette.dark,
+                    0,
+                    false,
+                    palette.configVersion);
+        } else if (isPopupBubble) {
             // Strip Material tint & circular outline clip so the clean monochrome rounded card renders purely
             view.setBackgroundTintList(null);
             view.setClipToOutline(false);
@@ -179,8 +238,8 @@ public final class ColorOs17PopupRuntime {
                 view.setBackground(glass);
             }
 
-            // Pure minimal monochrome surface (zero wallpaper/purple color cast)
-            int monoFill = palette.dark ? 0xF2232326 : 0xFAFFFFFF;
+            // Follow active theme mode/solid tier cleanly with monochrome popup active fill
+            int monoFill = palette.popupFill;
             int monoActive = palette.dark ? 0xFF3A3A3E : 0xFFE5E6E8;
             float lineAlpha = cfg.contourEnabled && cfg.keyContourEnabled
                     ? (palette.dark ? palette.keyContourLineAlpha * 0.85f : 0.25f)
@@ -199,6 +258,8 @@ public final class ColorOs17PopupRuntime {
                     palette.keyShadowColor,
                     false,
                     palette.configVersion);
+        } else if (view.getBackgroundTintList() != null) {
+            view.setBackgroundTintList(null);
         }
 
         if (view instanceof TextView tv) {
@@ -207,6 +268,12 @@ public final class ColorOs17PopupRuntime {
             }
             // Crisp monochrome glyph (pure white in dark mode, deep charcoal ink in light mode)
             tv.setTextColor(palette.dark ? 0xF5FFFFFF : 0xE6000000);
+        } else if (view instanceof ImageView img) {
+            if (!isPopupMediaImage(img, lowerTag)) {
+                int iconColor = palette.dark ? 0xF5FFFFFF : 0xE6000000;
+                img.setImageTintList(ColorStateList.valueOf(iconColor));
+                img.setColorFilter(iconColor, PorterDuff.Mode.SRC_IN);
+            }
         }
 
         if (view instanceof ViewGroup group) {
@@ -214,5 +281,20 @@ public final class ColorOs17PopupRuntime {
                 stylePopupTree(group.getChildAt(i), palette, cfg, tf, density, radiusPx);
             }
         }
+    }
+
+    private static boolean isPopupMediaImage(ImageView img, String lowerTag) {
+        Drawable d = img.getDrawable();
+        if (d == null || d instanceof CouiGlassKeyDrawable || d instanceof BitmapDrawable) {
+            return true;
+        }
+        String cls = img.getClass().getName().toLowerCase(Locale.US);
+        return lowerTag.contains("emoji")
+                || lowerTag.contains("sticker")
+                || lowerTag.contains("gif")
+                || lowerTag.contains("media")
+                || cls.contains("emoji")
+                || cls.contains("sticker")
+                || cls.contains("gif");
     }
 }
