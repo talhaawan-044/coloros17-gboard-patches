@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-17T01:40:00",
-  "description": "### ✨ v1.0.1\n\n* **Package Rename (default on)**: Installs side-by-side as `dev.coloros17.gboard` (`Gboard ColorOS 17`) so non-root devices don't hit package conflicts with preinstalled system Gboard (disable if root-mounting or using `Gboard-patches`'s own Package Rename).\n* **Rambler / Voice Icons**: Added a clean ColorOS `X` close icon for the left Rambler button and renamed the setting to **ColorOS 17 icons**.",
-  "download_url": "https://github.com/lunar-os/coloros17-gboard-patches/releases/download/v1.0.1/patches-1.0.1.mpp",
+  "created_at": "2026-12-27T15:31:00",
+  "description": "### Phase 1 Bug Fixes (v1.0.2)\n\n* **Long-press popups**: Styled `.popup-highlight` suggestion strip cleanly in dark/light monochrome, tinted popup icons while keeping emoji/media full-color, followed `palette.popupFill` and removed the `13dp` popup corner radius floor, and detached pre-draw listeners cleanly.\n* **Clipboard**: Protected clipboard screenshots/thumbnails (and emoji/sticker/GIF images) from `SRC_IN` tinting and restored tints on recycled views; tracked clipboard containers so pinned/recycled cards theme immediately.\n* **Undo pill & toolbar**: Added extra end padding and relayout on suggestion chips after OPPO Sans typeface swap so `Undo` doesn't clip; adapted toolbar slot widths and guarded tight header padding to prevent icon clipping.\n* **Key font size**: Decoupled font size reset from the ColorOS 17 icons toggle.",
+  "download_url": "https://github.com/talhaawan-044/coloros17-gboard-patches/releases/download/v1.0.2/patches-1.0.2.mpp",
   "signature_download_url": "",
-  "version": "1.0.1"
+  "version": "1.0.2"
 }
